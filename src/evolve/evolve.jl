@@ -238,3 +238,4 @@ end
 
 include("heun.jl")
 include("decay.jl")
+include("adaptive_euler.jl")
