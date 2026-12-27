@@ -1,5 +1,5 @@
 function evolve_old(Oks_and_Eks_, θ::T;
-    integrator=Euler(0.1), lr=nothing, solver=EigenSolver(1e-6),
+    integrator=Euler(lr=0.1), lr=nothing, solver=EigenSolver(1e-6),
     maxiter=10,
     callback = (args...; kwargs...) -> nothing,
     copy=true, sample_nr=1000,
@@ -11,8 +11,8 @@ function evolve_old(Oks_and_Eks_, θ::T;
     timer=TimerOutput()
     ) where {T}
     if lr !== nothing
-        integrator = Euler(lr)
-        @info "evolve: Warning lr is deprecated, use integrator=Euler(lr) instead"
+        integrator = Euler(; lr)
+        @info "evolve: Warning lr is deprecated, use integrator=Euler(; lr) instead"
     end
 
     if copy

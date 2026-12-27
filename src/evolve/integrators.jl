@@ -42,7 +42,7 @@ function (integrator::Euler)(θ::ParameterTypes, Oks_and_Eks_, mode::String="IMA
     if mode=="REAL" h *= im end
 
     ng = NaturalGradient_timeit_wrapper(θ, Oks_and_Eks_; kwargs...)
-    g = get_θdot(ng; θtype)
+    g = get_θdot(ng; θtype, mode)
     if integrator.use_clipping clamp_and_norm!(g, integrator.clip_val, integrator.clip_norm) end
 
     θ .+= h .* g
@@ -74,25 +74,25 @@ function (integrator::RK4)(θ::ParameterTypes, Oks_and_Eks_::Function, mode::Str
     if mode=="REAL" h *= im end
 
     ng1 = NaturalGradient_timeit_wrapper(θ, Oks_and_Eks_; kwargs...)
-    k1 = get_θdot(ng1; θtype)
+    k1 = get_θdot(ng1; θtype, mode)
     if integrator.use_clipping clamp_and_norm!(k1, integrator.clip_val, integrator.clip_norm) end
 
     θ2 = deepcopy(θ)  
     θ2 .+= (h/2) .* k1
     ng2 = NaturalGradient_timeit_wrapper(θ2, Oks_and_Eks_; kwargs...)
-    k2 = get_θdot(ng2; θtype)
+    k2 = get_θdot(ng2; θtype, mode)
     if integrator.use_clipping clamp_and_norm!(k2, integrator.clip_val, integrator.clip_norm) end
     
     θ3 = deepcopy(θ)  
     θ3 .+= (h/2) .* k2
     ng3 = NaturalGradient_timeit_wrapper(θ3, Oks_and_Eks_; kwargs...)
-    k3 = get_θdot(ng3; θtype)
+    k3 = get_θdot(ng3; θtype, mode)
     if integrator.use_clipping clamp_and_norm!(k3, integrator.clip_val, integrator.clip_norm) end
 
     θ4 = deepcopy(θ)  
     θ4 .+= h .* k3
     ng4 = NaturalGradient_timeit_wrapper(θ4, Oks_and_Eks_; kwargs...)
-    k4 = get_θdot(ng4; θtype)
+    k4 = get_θdot(ng4; θtype, mode)
     if integrator.use_clipping clamp_and_norm!(k4, integrator.clip_val, integrator.clip_norm) end
 
     # GC.gc()
@@ -127,7 +127,8 @@ function generic_RK_step(integrator::AbstractIntegrator, θ::ParameterTypes, Oks
     # needed both for intermediary evaluations and final update
     ks = Vector{Vector{θtype}}(undef, length(bs)) # note that although typeof(θ) <: QuantumNaturalGradient.Parameters,  get_θdot returns a Vector{eltype(θ)}, and that is what will be stored in ks.
     # first natural gradient (i.e. of the current state before updating) will be saved and later returned alongside the updated θ 
-    ng1 = Vector{NaturalGradient{θtype}}(undef, 1)
+    # (complex parameters can have a real problem, see real_problem)
+    ng1 = Vector{NaturalGradient{<:Union{θtype,Real}}}(undef, 1)
 
     for i in eachindex(bs)
         θ_ = deepcopy(θ)
@@ -135,7 +136,7 @@ function generic_RK_step(integrator::AbstractIntegrator, θ::ParameterTypes, Oks
             @. θ_ += h * A[i,j] * ks[j]
         end
         ng = NaturalGradient_timeit_wrapper(θ_, Oks_and_Eks_; kwargs...)
-        ks[i] = get_θdot(ng; θtype)
+        ks[i] = get_θdot(ng; θtype, mode)
         if integrator.use_clipping clamp_and_norm!(ks[i], integrator.clip_val, integrator.clip_norm) end
         # keep 1st natural gradient to return later
         if i == 1
@@ -351,7 +352,8 @@ function (integrator::RK45)(θ::ParameterTypes, Oks_and_Eks_::Function, mode::St
     # needed both for intermediary evaluations and final update
     ks = Vector{Vector{θtype}}(undef, length(bs)) # note that although typeof(θ) <: QuantumNaturalGradient.Parameters,  get_θdot returns a Vector{eltype(θ)}, and that is what will be stored in ks.
     # first natural gradient (i.e. of the current state before updating) will be saved and later returned alongside the updated θ 
-    ng1 = Vector{NaturalGradient{θtype}}(undef, 1)
+    # (complex parameters can have a real problem, see real_problem)
+    ng1 = Vector{NaturalGradient{<:Union{θtype,Real}}}(undef, 1)
 
     for i in eachindex(bs)
         θ_ = deepcopy(θ)
@@ -368,7 +370,7 @@ function (integrator::RK45)(θ::ParameterTypes, Oks_and_Eks_::Function, mode::St
             if i == 1
                 ng1[] = ng
             end
-            ks[i] = get_θdot(ng; θtype)
+            ks[i] = get_θdot(ng; θtype, mode)
             if integrator.use_clipping clamp_and_norm!(ks[i], integrator.clip_val, integrator.clip_norm) end
         end
         # save last evaluation because it is identical to the first evaluation from the next step.

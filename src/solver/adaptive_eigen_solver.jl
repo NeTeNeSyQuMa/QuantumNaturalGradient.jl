@@ -1,6 +1,6 @@
 #=
     A solver whose regularization can be adjusted during an optimization, and that reports what it needs for that.
-    It is used by the integrator AdaptiveEuler (src/evolve/adaptive_euler.jl), which does the adjusting.
+    No integrator adjusts it at present: AdaptiveEuler (src/evolve/adaptive_euler.jl) has a regularization of its own.
 
     Notation. The metric S = <O† O>_c is treated in its eigen-directions k, with the eigenvalue λ_k and the force ρ_k
     along k (the eigenbasis of the equations (4), (5) of Schmitt and Heyl, https://arxiv.org/abs/1912.08828).
@@ -18,7 +18,7 @@
                           filter_noise=false, null_tolerance=1e-13)
 
 Solver for the natural gradient by an eigendecomposition, like [`EigenSolver`](@ref), with a regularization that
-[`AdaptiveEuler`](@ref) adjusts during the optimization. With the integrators that call `solver(ng)` (`Euler`,
+can be adjusted during the optimization. With the integrators that call `solver(ng)` (`Euler`,
 `RK4`, ...) it keeps its start values. It has no method `solver(M, v)`, which the averaging integrators need.
 
 # Keywords
@@ -29,7 +29,7 @@ Solver for the natural gradient by an eigendecomposition, like [`EigenSolver`](@
   - `:shift` adds `strength λ_max` to the metric: the factor is `λ_k / (λ_k + strength λ_max)`. Directions far below
     the shift still move, as in a plain gradient step.
 - `strength`: the cut-off or the shift, relative to the largest eigenvalue of the metric. The default `1e-6` is the
-  cut-off that `evolve` uses by default. `AdaptiveEuler` changes this field.
+  cut-off that `evolve` uses by default.
 - `sampling_noise`: `true` if the energies and log-derivatives come from samples. `false` if they are exact
   expectation values (all configurations with their weights): there is then no noise to guard against.
 - `snr_tolerance`: with sampling noise, the signal-to-noise ratio of the force along a direction from which on the

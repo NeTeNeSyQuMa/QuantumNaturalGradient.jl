@@ -23,31 +23,35 @@ end
 """
     insert_JW_string(p::ITensors.Prod{ITensors.Op}, hilbert)
 
-    Finds the left and right most site in `p` and inserts a JW string inbetween if the sitetype is fermionic.
+    Inserts the Jordan-Wigner strings if the sitetype is fermionic. The operators keep their order, and the fermionic ones are
+    taken in pairs: a, b on the sites x, y become a F_m ... F_n b with m = min(x, y) and n = max(x, y) - 1. The strings of a
+    and b on the sites before m cancel. N = Cdag C has no string.
 """
 function insert_JW_string(p::ITensors.Prod{ITensors.Op}, hilbert::Array)
-    ops = collect(p)
-    fermionic_sites = [only(ITensors.sites(op)) for op in ops
-                       if ITensors.has_fermion_string(ITensors.which_op(op), hilbert[only(ITensors.sites(op))])]
-    
-    # If there are no fermionic sites, return the original operator
-    # Note: N=Cdag C also has no fermionic string
-    isempty(fermionic_sites) && return p
-
-    # find left and right most site in the ordering
-    l = minimum(fermionic_sites) # left most site
-    r = maximum(fermionic_sites) # right most site
-
-    # insert JW string between l and r
-    for n in (l+1):(r-1)
-        p *= ITensors.Op("F", n)
+    q = ITensors.Prod{ITensors.Op}()
+    x = nothing # site of the fermionic operator that still waits for its partner
+    for op in p
+        y = only(ITensors.sites(op))
+        if ITensors.has_fermion_string(ITensors.which_op(op), hilbert[y])
+            if isnothing(x)
+                x = y
+            else
+                for n in min(x, y):max(x, y)-1
+                    q *= ITensors.Op("F", n)
+                end
+                x = nothing
+            end
+        end
+        q *= op
     end
-    return p
+    isnothing(x) || throw(ArgumentError("a term of the Hamiltonian has an odd number of fermionic operators: $p"))
+    return q
 end
 
 """
     TensorOperatorSum(tensors, hilbert, sites)
     Generates a TensorOperatorSum from a hamiltonian and a hilbert space. It precomputes the sites where the operator acts on.
+    The sites of every tensor are in increasing order. Keep to it if you add a tensor by hand: `resample=true` relies on it.
 """
 function TensorOperatorSum(ham::OpSum, hilbert::Array; combine_tensors=true, sort_diag=true)
 
@@ -64,10 +68,8 @@ function TensorOperatorSum(ham::OpSum, hilbert::Array; combine_tensors=true, sor
         ham = reduce_dim(ham, size(hilbert))
     end
     
-    isfermionic = hastags(hilbert_flat[1], "Fermion")
-
     for (i, o) in enumerate(ham)
-        o = isfermionic ? insert_JW_string(o, hilbert_flat) : o
+        o = insert_JW_string(o, hilbert_flat) # changes only terms with fermionic operators, for every site type (Fermion, Electron, tJ, ...)
 
         t = ITensor(o, hilbert[:])
         if !is_diagonal(t) || !sort_diag
@@ -171,30 +173,29 @@ get_precomp_sOψ_elems(
 function get_precomp_sOψ_elems!(tensor::ITensor, sites::Vector, sample_, hilbert; sum_precompute=DefaultOrderedDict(()->0), offset=1)
     
     sample_r = sample_[sites]
-    hilbert_r = hilbert[sites]
     
-    indices_sample = collect(hi' => s for (hi, s) in zip(hilbert_r, sample_r)) # Selects the indices that act on the tensor from the left O|s>
-    
-    tensor_proj = onehot(eltype(tensor), indices_sample) * tensor # <s'|T
-    
-    # Make sure that the indices have the right permutation
-    perm = NDTensors.getperm(ITensors.inds(tensor_proj), hilbert_r)
-    tensor_proj = ITensor(permutedims(tensor_proj.tensor, perm))
-    
-    inds = findall(x -> x != 0, tensor_proj.tensor)
-    for ind in inds
-        if length(ind) == 1
-            sample_r2 = ind
-        else
-            sample_r2 = ind.I
-        end
-        vi = tensor_proj[ind]
+    for (sample_r2, vi) in nonzero_row(array(tensor), inds(tensor), hilbert[sites], sample_r)
         key = find_flip_site(sample_r .- offset, sample_r2 .- offset, sites)
         # Key is in the format ((site_flipped, s'_i), ...)
         sum_precompute[key] += vi
     end
     
     return sum_precompute
+end
+
+# The nonzero elements of the row <s|O of an operator O, as tuples (s', <s|O|s'>). `elements` are the elements of O, its
+# dimensions belong to the indices `indices`. They are read one by one, because this runs for every term of every sample.
+function nonzero_row(elements::Array{T,N}, indices, hilbert_r, s) where {T,N}
+    length(hilbert_r) == N ÷ 2 || throw(DimensionMismatch("an operator with $N indices does not act on $(length(hilbert_r)) sites"))
+    step(index) = stride(elements, findfirst(==(index), indices)) # from one value of the index to the next one in the memory
+    start = 1 + sum(step.(prime.(hilbert_r)) .* (s .- 1))
+    steps = ntuple(k -> step(hilbert_r[k]), Val(N ÷ 2))
+    row = Tuple{NTuple{N ÷ 2,Int},T}[]
+    for s2 in CartesianIndices(ntuple(k -> dim(hilbert_r[k]), Val(N ÷ 2)))
+        element = elements[start + sum(steps .* (Tuple(s2) .- 1))]
+        element != 0 && push!(row, (Tuple(s2), element))
+    end
+    return row
 end
 
 """
@@ -235,14 +236,16 @@ function get_precomp_sOψ_elems(tso::TensorOperatorSum, sample_::Array{T, N}; su
     sample_o = sample_ .+ offset # Shift the sample from 0...N-1 to 1...N
     @assert all(sample_o .> 0) "Sample must be composed of positive integers instead of $sample_"
     
+    hilbert = vec(tso.hilbert)
     for (tensor, sites) in zip(tso.tensors, tso.sites)
-        get_precomp_sOψ_elems!(tensor, sites, sample_o, tso.hilbert[:]; sum_precompute, offset, kwargs...)
+        get_precomp_sOψ_elems!(tensor, sites, sample_o, hilbert; sum_precompute, offset, kwargs...)
     end
 
     for (tensor, dimen, sites) in zip(tso.diag_tensors, tso.diag_dims, tso.diag_sites)
-        S = 0
-        for i in 1:length(sites)
-            S +=  prod(dimen[1:i-1]) * (sample_o[sites[i]]-1)
+        S, step = 0, 1
+        for (site, d) in zip(sites, dimen)
+            S += step * (sample_o[site]-1)
+            step *= d
         end
         sum_precompute[()] += tensor[S+1]
     end
@@ -311,8 +314,10 @@ function bitstring_permutations(n)
     return ss
 end
 
+# The sites of a term, each once and in increasing order, in whatever order the term names them. So all terms with the same
+# sites are combined into one tensor, and a spin flip has the same key in every term.
 function get_active_sites(o::Scaled)
-    return [a.sites[1] for a in ITensors.argument(o).args[1]]
+    return sort(unique(a.sites[1] for a in ITensors.argument(o).args[1]))
 end
 
 ## Reduce dimensionality of hamiltonian to 1D for compatibility pourposes
