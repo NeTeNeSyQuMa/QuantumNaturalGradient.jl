@@ -8,15 +8,16 @@ by itself in every step:
 
 The `solver` keyword of `evolve` is not used with this integrator.
 
-1. **Every block of parameters is measured in its own unit.** The parameters of a PEPS and those of its trial state form
-   two blocks. The log-derivatives of a trial state grow like `1 / gap` if its gap gets small. The largest eigenvalue of
-   the whole metric then belongs to the trial state, and a regularization relative to it freezes the PEPS. So the
-   log-derivatives of each block are divided by the square root of the largest eigenvalue of the metric of this block.
-   The step is scaled back at the end.
-2. **A small shift.** In these units the largest eigenvalue of every block is 1, and `shift` is added to the metric.
+1. **The PEPS sets the unit of all parameters.** The parameters of a PEPS and those of its trial state form two blocks. All
+   log-derivatives are divided by the square root of the largest eigenvalue of the metric of the PEPS. The step is scaled
+   back at the end. The trial state must not set the unit, for two reasons. Its log-derivatives grow like `1 / gap` if its
+   gap gets small, and a regularization relative to them freezes the PEPS. If they are small instead, a regularization of
+   the trial state relative to them is too weak: most sets of samples miss the rare configurations that dominate the
+   metric, and the optimization can come to rest above the minimum. A single block sets its own unit.
+2. **A small shift.** In these units the largest eigenvalue of the PEPS is 1, and `shift` is added to the metric.
    Directions far above it move with their natural gradient. Directions far below it hardly change the state. They move
    slowly, so that their noise is not amplified. The shift does not depend on the unit of the energy, nor on a common
-   factor of all parameters of a block.
+   factor of all parameters of the PEPS. It does depend on such a factor of the parameters of the trial state.
 3. **No jump.** The function that returns the samples can refuse a step (see below). The step is then computed again
    from the same samples, with a shift that is `√10` times larger for the last block, until it is allowed. If no shift
    helps, this block does not move in this step, and a warning says so. The next step starts with `shift` again.
@@ -27,7 +28,7 @@ The `solver` keyword of `evolve` is not used with this integrator.
 
 # Keywords
 - `lr = 0.05`: the step size, the default of `Euler`.
-- `shift = 1e-4`: the regularization in units of the largest eigenvalue of a block, larger than 0. Measured on the
+- `shift = 1e-4`: the regularization in units of the largest eigenvalue of the PEPS, larger than 0. Measured on the
   Heisenberg model with 2×4 sites and 500 samples: half and twice this value only change the speed. Without sampling
   noise (all configurations with their weights) the optimization still converges, but the shift slows down the last
   digits.
@@ -88,7 +89,7 @@ end
 
 # Returns the function weight -> θdot of point 1 and 2 of the docstring. The shift of the last block is shift / weight; with
 # the weight 0 this block does not move. The products of the log-derivatives O are built once for all weights.
-# With the metric S, the force F and d = 1 / (largest eigenvalue of the block) for every parameter:
+# With the metric S, the force F and d = 1 / (largest eigenvalue of the PEPS, the first block):
 #     θdot = -√d (√d S √d + shift)⁻¹ √d F = -d O† (O d O† + shift)⁻¹ E
 # The second form has one row and column per different sample and is used if there are fewer of them than parameters.
 function block_natural_gradient(ng::NaturalGradient, blocks, shift::Real)
@@ -103,7 +104,8 @@ function block_natural_gradient(ng::NaturalGradient, blocks, shift::Real)
     largest = [eigmax(Hermitian(product)) for product in products]
     return function (weight)
         # Log-derivatives that vary by less than 1e-12 are rounding: this block does not change the state and does not move.
-        d_block = [λ > 1e-24 * (fewer_samples ? nr_samples(ng.J) : 1) ? 1 / λ : 0.0 for λ in largest]
+        moves = largest .> 1e-24 * (fewer_samples ? nr_samples(ng.J) : 1)
+        d_block = any(moves) ? moves ./ largest[findfirst(moves)] : zeros(length(largest))
         d_block[end] *= weight
         d = zeros(P)
         for (block, value) in zip(blocks, d_block)
