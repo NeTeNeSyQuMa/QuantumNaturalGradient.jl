@@ -17,7 +17,8 @@ Base.show(io::IO, t::TensorOperatorSum) = print(io, "TensorOperatorSum(nr_tensor
 function insert_JW_string(o::ITensors.Scaled, hilbert::Array)
     c = ITensors.coefficient(o)
     p = ITensors.argument(o)  # Prod{Op}
-    return c * insert_JW_string(p, hilbert)
+    q, string = insert_JW_string(p, hilbert)
+    return c * q, string
 end
 
 """
@@ -26,9 +27,11 @@ end
     Inserts the Jordan-Wigner strings if the sitetype is fermionic. The operators keep their order, and the fermionic ones are
     taken in pairs: a, b on the sites x, y become a F_m ... F_n b with m = min(x, y) and n = max(x, y) - 1. The strings of a
     and b on the sites before m cancel. N = Cdag C has no string.
+    The F on sites without an operator of `p` are not inserted, but returned as a list of these sites.
 """
 function insert_JW_string(p::ITensors.Prod{ITensors.Op}, hilbert::Array)
-    q = ITensors.Prod{ITensors.Op}()
+    q, string = ITensors.Prod{ITensors.Op}(), Int[]
+    p_sites = [only(ITensors.sites(op)) for op in p]
     x = nothing # site of the fermionic operator that still waits for its partner
     for op in p
         y = only(ITensors.sites(op))
@@ -37,7 +40,7 @@ function insert_JW_string(p::ITensors.Prod{ITensors.Op}, hilbert::Array)
                 x = y
             else
                 for n in min(x, y):max(x, y)-1
-                    q *= ITensors.Op("F", n)
+                    n in p_sites ? (q *= ITensors.Op("F", n)) : symdiff!(string, n) # F^2 = 1
                 end
                 x = nothing
             end
@@ -45,7 +48,7 @@ function insert_JW_string(p::ITensors.Prod{ITensors.Op}, hilbert::Array)
         q *= op
     end
     isnothing(x) || throw(ArgumentError("a term of the Hamiltonian has an odd number of fermionic operators: $p"))
-    return q
+    return q, string
 end
 
 """
@@ -69,12 +72,12 @@ function TensorOperatorSum(ham::OpSum, hilbert::Array; combine_tensors=true, sor
     end
     
     for (i, o) in enumerate(ham)
-        o = insert_JW_string(o, hilbert_flat) # changes only terms with fermionic operators, for every site type (Fermion, Electron, tJ, ...)
+        o, string = insert_JW_string(o, hilbert_flat) # changes only terms with fermionic operators, for every site type (Fermion, Electron, tJ, ...)
 
         t = ITensor(o, hilbert[:])
         if !is_diagonal(t) || !sort_diag
             push!(tensors, t)
-            push!(sites, get_active_sites(o))
+            push!(sites, [get_active_sites(o); string]) # the tensor acts on the first sites, the string only gives a sign
         else
             as = unique(get_active_sites(o))
             v = get_diagonal_representation(t, hilbert_flat[as])
@@ -172,12 +175,15 @@ get_precomp_sOψ_elems(
 """
 function get_precomp_sOψ_elems!(tensor::ITensor, sites::Vector, sample_, hilbert; sum_precompute=DefaultOrderedDict(()->0), offset=1)
     
+    n = ndims(tensor) ÷ 2
+    sign = iseven(count(in((2, 3)), sample_[sites[n+1:end]])) ? 1 : -1 # F is -1 for the states 2 and 3 of Fermion, Electron and tJ
+    sites = sites[1:n]
     sample_r = sample_[sites]
     
     for (sample_r2, vi) in nonzero_row(array(tensor), inds(tensor), hilbert[sites], sample_r)
         key = find_flip_site(sample_r .- offset, sample_r2 .- offset, sites)
         # Key is in the format ((site_flipped, s'_i), ...)
-        sum_precompute[key] += vi
+        sum_precompute[key] += sign * vi
     end
     
     return sum_precompute
