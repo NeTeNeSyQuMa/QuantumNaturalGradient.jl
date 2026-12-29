@@ -108,7 +108,7 @@ function set_rng(r)
     t.rngState3 = r[4]
 end
 
-function evolve(construct_mps, θ::T, H, mode::String="IMAG"; integrator=Euler(0.1), maxiter=10, callback=(args...; kwargs...) -> nothing, 
+function evolve(construct_mps, θ::T, H, mode::String="IMAG"; integrator=Euler(lr=0.1), maxiter=10, callback=(args...; kwargs...) -> nothing, 
     logger_funcs=[], copy=true, misc_restart=nothing, timer=TimerOutput(), kwargs...) where {T}
     
     Oks_and_Eks_ = (θ, sample_nr) -> Oks_and_Eks(θ, construct_mps, H, sample_nr; kwargs...)
@@ -117,7 +117,7 @@ function evolve(construct_mps, θ::T, H, mode::String="IMAG"; integrator=Euler(0
 end
 
 function evolve(Oks_and_Eks_, θ::T, mode::String="IMAG"; 
-    integrator=Euler(0.1),
+    integrator=Euler(lr=0.1),
     solver=EigenSolver(1e-6),
     maxiter=10, 
     sample_nr=1000,
@@ -238,3 +238,4 @@ end
 
 include("heun.jl")
 include("decay.jl")
+include("adaptive_euler.jl")

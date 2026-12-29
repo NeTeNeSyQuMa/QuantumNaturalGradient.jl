@@ -17,6 +17,8 @@ The `Oks_and_Eks` function should now return a dictionary. Required fields:
 - **`:logψs`** (`Vector`): Logarithm of `<s|ψ>` (or `zeros(sample_nr)` if unused).  
 - **`:samples`** (`Vector{Int}`): Sampled configurations (or `zeros(Int, sample_nr)` if unused).  
 - **`:weights`** (`Vector{Float}`): Importance sampling weights, i.e., `||<s|ψ>||^2 / p(s)` (optional).
+- **`:nr_nonholomorphic`** (`Int`): Number of complex parameters at the end of `θ` that enter `<s|ψ>` together with their complex conjugates (optional). `:Oks` then has two columns for each of them, see `real_problem`.
+- **`:real_parameters`** (`Bool`): `true` if `θ` is real but `:Oks` is complex, because the wave function is (optional). The step is then the best one for real parameters, see `real_problem`.
 
 #### Example Output
 ```julia

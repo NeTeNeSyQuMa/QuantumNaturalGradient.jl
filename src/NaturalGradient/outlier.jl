@@ -11,15 +11,16 @@ function find_outliers(Eks; cut=1.0)
     return sort(vcat(order[1:cut_small], order[cut_big:end]))
 end
 
-function bootrap_energy(Eks; importance_weights=ones(length(Eks)))
-    Eks2 = Eks .^ 2
+function bootrap_energy(Eks; importance_weights=nothing)
+    importance_weights = something(importance_weights, ones(length(Eks)))
+    Eks2 = abs2.(Eks)
     wm = sum(importance_weights)
     Em = sum(Eks .* importance_weights)
     Ev = sum(Eks2 .* importance_weights)
     
     E_boot = (Em .- Eks .* importance_weights) ./ (wm .- importance_weights)
     Ev_boot = (Ev .- Eks2 .* importance_weights) ./ (wm .- importance_weights)
-    return E_boot, Ev_boot .- E_boot.^2
+    return E_boot, Ev_boot .- abs2.(E_boot)
 end
 
 
@@ -61,6 +62,8 @@ function deleteat_(m::AbstractMatrix, v::Vector{<:Integer})
     new_o = setdiff(1:size(m, 1), v)
     return m[new_o, :]
 end
+
+deleteat_(::Nothing, v::Vector{<:Integer}) = nothing # no importance weights
 
 function deleteat_(m::AbstractVector, v::Vector{<:Integer})
     m = copy(m)

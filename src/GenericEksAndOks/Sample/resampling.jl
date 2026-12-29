@@ -19,11 +19,25 @@ function get_resample_probs(Ek_terms, sample; resample_energy=0, normalize=true)
     return probs, sample_flipped, Z
 end
 
-function resample_with_H(sample, ham_op; resample_energy=0, offset=1)
+# The probabilities of the moves from `sample`, and the moves. Many draws from the same configuration can share them.
+function get_moves(sample, ham_op; resample_energy=0, offset=1)
     Ek_terms = QuantumNaturalGradient.get_precomp_sOψ_elems(ham_op, sample; offset)
-    probs, sample_flipped = get_resample_probs(Ek_terms, sample; resample_energy)
-    return sample_flipped[sample_p(probs)]
+    Ek_terms[sample] += 0 # gives a diagonal element that is zero an entry
+    probs, sample_flipped, Z = get_resample_probs(Ek_terms, sample; resample_energy)
+    return iszero(Z) ? ([1.0], [sample]) : (probs, sample_flipped) # Z = 0: H - resample_energy leads nowhere, the sample stays
 end
+
+function resample_with_H(sample, ham_op; resample_energy=0, offset=1, moves=get_moves(sample, ham_op; resample_energy, offset))
+    probs, sample_flipped = moves
+    return sample_flipped[sample_p(probs; normalize=false)]
+end
+
+# The terms of the operator that act on at least one of `sites`
+function get_terms_at(tso::TensorOperatorSum, sites)
+    t, d = (findall(s -> !isdisjoint(s, sites), term_sites) for term_sites in (tso.sites, tso.diag_sites))
+    return TensorOperatorSum(tso.tensors[t], tso.diag_tensors[d], tso.diag_dims[d], tso.hilbert, tso.sites[t], tso.diag_sites[d])
+end
+get_terms_at(tso::Vector{TensorOperatorSum}, sites) = [get_terms_at(tso_i, sites) for tso_i in tso]
 
 """
 get_logprob_resample(
@@ -42,16 +56,19 @@ get_logprob_resample(
     resample_energy: The energy offset <H> for the resampled states
 """
 function get_logprob_resample(sample, Ek_terms, logψ_flipped, ham_op; resample_energy=0)
-    probs, sample_flipped, _ = get_resample_probs(Ek_terms, sample; resample_energy, normalize=false)
-    
-    for (i, state_patch) in enumerate(sample_flipped)
-        sample_c = state_patch
-        if state_patch isa Tuple
-            sample_c = apply_flip_site(sample, state_patch)
-        end
-        Ek_terms_ = QuantumNaturalGradient.get_precomp_sOψ_elems(ham_op, sample_c)
-        _, _, Z = get_resample_probs(Ek_terms_, sample_c; resample_energy, normalize=false)
-        probs[i] /= Z
+    if resample_energy != 0 || isempty(Ek_terms)
+        Ek_terms = merge(Dict{Any,Number}(() => 0), Ek_terms) # gives a diagonal element that is zero an entry
+    end
+    probs, sample_flipped, Z = get_resample_probs(Ek_terms, sample; resample_energy, normalize=false)
+    iszero(Z) && return 2real(logψ_flipped[()]) # the sample stays
+
+    # Z of a flipped sample differs from Z only by the terms of H that act on a flipped site
+    element(flip) = get(Ek_terms, flip, 0) - (flip == () ? resample_energy : 0)
+    for (i, flip) in enumerate(sample_flipped)
+        terms = get_terms_at(ham_op, [LinearIndices(sample)[site...] for (site, _) in flip])
+        old = get_precomp_sOψ_elems(terms, sample; get_flip_sites=true)
+        new = get_precomp_sOψ_elems(terms, apply_flip_site(sample, flip); get_flip_sites=true)
+        probs[i] /= Z + sum(abs2(element(f) - get(old, f, 0) + get(new, f, 0)) - abs2(element(f)) for f in union(keys(old), keys(new)); init=0.0)
     end
     logψs = [logψ_flipped[s] for s in sample_flipped]
     

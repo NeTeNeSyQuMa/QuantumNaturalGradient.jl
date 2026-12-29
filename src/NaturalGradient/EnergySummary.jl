@@ -6,9 +6,10 @@ struct EnergySummary{T <: Number}
     std_of_var::Float64
     importance_weights::Union{Vector{Float64}, Nothing}
     saved_properties
+    nr_samples::Int # length(data), but half of it in the real problem of `real_problem`
 
-    EnergySummary(data::Vector{T}, mean::T, std_of_mean::Float64, var::Float64, std_of_var::Float64, importance_weights::Union{Vector{Float64}, Nothing}; saved_properties=nothing) where T <: Number =
-        new{T}(data, mean, std_of_mean, var, std_of_var, importance_weights, saved_properties)
+    EnergySummary(data::Vector{T}, mean::T, std_of_mean::Float64, var::Float64, std_of_var::Float64, importance_weights::Union{Vector{Float64}, Nothing}; saved_properties=nothing, nr_samples=length(data)) where T <: Number =
+        new{T}(data, mean, std_of_mean, var, std_of_var, importance_weights, saved_properties, nr_samples)
 end
 
 EnergySummary(ψ::MPS, H::MPO; sample_nr=1000) = EnergySummary([Ek(ψ, H) for _ in 1:sample_nr])
@@ -16,7 +17,7 @@ EnergySummary(ψ::MPS, H::MPO; sample_nr=1000) = EnergySummary([Ek(ψ, H) for _ 
 function EnergySummary(Eks::Vector{Complex{Float64}}; importance_weights=nothing, mean_=nothing, var_=nothing, kwargs...)
     w_norm = importance_weights === nothing ? nothing : importance_weights ./ mean(importance_weights)
 
-    if any(imag.(Eks) .> 1e-10)
+    if any(abs.(imag.(Eks)) .> 1e-10)
         if mean_ === nothing || var_ === nothing
             mean_, var_ = wmean_and_var(Eks; weights_=w_norm)
         end
@@ -30,16 +31,18 @@ function EnergySummary(Eks::Vector{Complex{Float64}}; importance_weights=nothing
             # std_of_mean = std(real.(Eks_c .* importance_weights))
             std_of_mean = std(real.(Eks_c .* w_norm))
             
-            # The estimator for the variance of the energy is defined as X_k = (E_k - <E>)^2 * w_k; similarly, the variance of X_k represents the error of this estimator.
-            std_of_var = std(real.((Eks_c .* conj(Eks_c)) .* w_norm))
+            # The estimator for the variance of the energy is Σ_k w_k q_k / Σ_k w_k * N_eff / (N_eff - 1) with q_k = |E_k - <E>|^2. To first order its error is that of X_k = w_k * (q_k - m2), where m2 is the weighted mean of q.
+            q = abs2.(Eks_c)
+            N_eff = sum(w_norm)^2 / sum(abs2, w_norm)
+            std_of_var = N_eff / (N_eff - 1) * std(w_norm .* (q .- wmean(q; weights_=w_norm)))
             
             # The Eks are multiplied by the square root of the importance weights. This ensures that the product with (Oks * sqrt(importance_weights)) correctly recovers the importance weights to the first power.
             Eks_c = Eks_c .* sqrt.(w_norm)
         else
-            std_of_mean = sqrt(real.(var_))
-            std_of_var = std(Eks_c .* conj(Eks_c))
+            std_of_mean = std(real.(Eks_c)) # the energy is the real part of the mean
+            std_of_var = length(Eks_c) / (length(Eks_c) - 1) * std(abs2.(Eks_c))
         end
-        return EnergySummary(Eks_c, mean_, std_of_mean, real.(var_), real.(std_of_var), importance_weights; kwargs...)
+        return EnergySummary(Eks_c, mean_, std_of_mean, real.(var_), real.(std_of_var), w_norm; kwargs...)
     end
     return EnergySummary(real.(Eks); importance_weights, kwargs...)
 end
@@ -59,23 +62,26 @@ function EnergySummary(Eks::Vector{Float64}; importance_weights=nothing, mean_=n
         # The estimator for the mean energy is defined as X_k = E_k * w_k; therefore, the variance of X_k represents the error of the estimator.
         std_of_mean = std(real.(Eks_c .* w_norm))
         
-        # The estimator for the variance of the energy is defined as X_k = (E_k - <E>)^2 * w_k; similarly, the variance of X_k represents the error of this estimator.
-        std_of_var = std(real.(Eks_c .^2 .* w_norm))
+        # The estimator for the variance of the energy is Σ_k w_k q_k / Σ_k w_k * N_eff / (N_eff - 1) with q_k = |E_k - <E>|^2. To first order its error is that of X_k = w_k * (q_k - m2), where m2 is the weighted mean of q.
+        q = abs2.(Eks_c)
+        N_eff = sum(w_norm)^2 / sum(abs2, w_norm)
+        std_of_var = N_eff / (N_eff - 1) * std(w_norm .* (q .- wmean(q; weights_=w_norm)))
         
         # The Eks are multiplied by the square root of the importance weights. This ensures that the product with (Oks * sqrt(importance_weights)) correctly recovers the importance weights to the first power.
         Eks_c = Eks_c .* sqrt.(w_norm)
     else
         std_of_mean = sqrt(real.(var_))
-        std_of_var = std(Eks_c .^ 2)
+        std_of_var = length(Eks_c) / (length(Eks_c) - 1) * std(abs2.(Eks_c))
     end
 
-    return EnergySummary(Eks_c, mean_, std_of_mean, var_, std_of_var, importance_weights; kwargs...)
+    return EnergySummary(Eks_c, mean_, std_of_mean, var_, std_of_var, w_norm; kwargs...)
 end
 
 Statistics.mean(Es::EnergySummary) = Es.mean
 Statistics.var(Es::EnergySummary) = Es.var
 Statistics.std(Es::EnergySummary) = sqrt(Es.var)
 Base.length(Es::EnergySummary) = length(Es.data)
+nr_samples(Es::EnergySummary) = Es.nr_samples
 
 function get_importance_weights(Es::EnergySummary)
     if Es.importance_weights === nothing
@@ -85,8 +91,8 @@ function get_importance_weights(Es::EnergySummary)
     end
 end
 
-energy_error(Es::EnergySummary) = Es.std_of_mean / sqrt(length(Es))
-energy_var_error(Es::EnergySummary) = Es.std_of_var / sqrt(length(Es))
+energy_error(Es::EnergySummary) = Es.std_of_mean / sqrt(nr_samples(Es))
+energy_var_error(Es::EnergySummary) = Es.std_of_var / sqrt(nr_samples(Es))
 
 function centered(Es::EnergySummary; mode=:importance_sqrt)
     if Es.importance_weights === nothing
@@ -109,7 +115,7 @@ end
 
 function effective_sample_nr(Es::EnergySummary)
     if Es.importance_weights === nothing
-        return length(Es)
+        return nr_samples(Es)
     else
         error = energy_error(Es)
         return Es.var / error^2
@@ -121,7 +127,7 @@ function weight_effective_sample_nr(Es::EnergySummary)
     Effective number of equally weighted samples implied by the importance weights.    
     """
     w = Es.importance_weights
-    w === nothing && return length(Es)
+    w === nothing && return nr_samples(Es)
     return abs2(sum(w)) / sum(abs2, w)
 end
 
@@ -147,10 +153,10 @@ function Base.show(io::IO, Es::EnergySummary)
     N_eff = weight_effective_sample_nr(Es)
 
     N_eff_str = ""
-    if N_eff != length(Es)
+    if N_eff != nr_samples(Es)
         N_eff_str = ", Nₑ=$(isnan(N_eff) ? "NaN" : round(Int, N_eff))"
     end
-    print(io, "EnergySummary($E_str, $Evar_str, Nₛ=$(length(Es))$N_eff_str)")
+    print(io, "EnergySummary($E_str, $Evar_str, Nₛ=$(nr_samples(Es))$N_eff_str)")
 end
 
 
@@ -163,7 +169,7 @@ function EnergySummary(θ::ParameterTypes, Eks_; sample_nr=100, timer=TimerOutpu
         Eks = out[:Eks]
     else error("Oks_and_Eks should return Dict with key :Eks") end
     if haskey(out, :Oks)
-        warning("Oks should not be returned by the Eks function and will be ignored.")
+        @warn("Oks should not be returned by the Eks function and will be ignored.")
     end
     if haskey(out, :weights)
         kwargs[:importance_weights] = out[:weights]
